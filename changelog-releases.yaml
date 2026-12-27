@@ -4,3 +4,5 @@ meta:
 releases:
   "0.1.0":
     date: 2026-12-27
+    notes: |
+      The first release. Any version before 1.0 may change the interface.
