@@ -1,0 +1,42 @@
+name: testing
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:18
+        env:
+          POSTGRES_USER: turnstile
+          POSTGRES_PASSWORD: turnstile
+          POSTGRES_DB: turnstile_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U turnstile -d turnstile_test"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 10
+    env:
+      TURNSTILE_TEST_POSTGRES_URL: >-
+        postgresql://turnstile:turnstile@localhost:5432/turnstile_test
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+        with:
+          enable-cache: true
+      - run: uv sync --locked --all-extras
+      - run: uv run ruff check .
+      - run: uv run ruff format --check .
+      - run: uv run mypy
+      - run: uv run pytest
+      # Fails if the file can't be read.
+      - run: uvx clproc changelog.in render -f json
