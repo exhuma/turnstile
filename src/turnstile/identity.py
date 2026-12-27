@@ -12,13 +12,14 @@ class Principal:
     """
     A signed-in user.
 
-    *subject* is the stable id from the identity provider, not a name that
-    can change. *roles* are the provider's roles or groups. *is_admin* marks
-    those who run the instance; what that allows is up to the application.
+    *id* never changes. The library gives it to them; it is not their id at
+    the identity provider. *roles* are the provider's roles or groups.
+    *is_admin* marks those who run the instance; what that allows is up to the
+    application.
     *email* is empty if the provider says nothing or calls it unverified.
     """
 
-    subject: str
+    id: str
     display_name: str
     roles: frozenset[str] = frozenset()
     is_admin: bool = False
@@ -46,12 +47,12 @@ class Caller:
         """
         Return for example ``Ann (1f3a) via laptop``.
         """
-        text = f"{self.user.display_name} ({self.user.subject})"
+        text = f"{self.user.display_name} ({self.user.id})"
         return f"{text} via {self.agent}" if self.agent else text
 
 
 #: Everybody, in an application without sign-in. The id never changes, and
-#: no account of an identity provider can have it.
+#: nobody who signs in can have it.
 FIXED_USER = Principal(
-    subject="turnstile:fixed-user", display_name="Local user", is_admin=True
+    id="turnstile:fixed-user", display_name="Local user", is_admin=True
 )

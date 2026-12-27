@@ -38,6 +38,9 @@ class BrowserSession(Base):
     __tablename__ = "turnstile_browser_session"
 
     id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    account_id: Mapped[str] = mapped_column(
+        ForeignKey("turnstile_account.id", ondelete="CASCADE")
+    )
     content: Mapped[str] = mapped_column(Text)
     expires_at: Mapped[datetime] = mapped_column(UtcDateTime, index=True)
     ends_at: Mapped[datetime] = mapped_column(UtcDateTime)
@@ -47,14 +50,19 @@ class BrowserSession(Base):
 
 class Account(Base):
     """
-    What the provider last said about a user, for their agent tokens.
+    A user, and what the provider last said about them.
 
-    *issued_at* is the time of the provider's token that said it.
+    *id* is our own and is all that applications see. *subject* is the id at
+    the provider *issuer*. *issued_at* is the time of the provider's token
+    from which the rest comes.
     """
 
     __tablename__ = "turnstile_account"
+    __table_args__ = (UniqueConstraint("issuer", "subject"),)
 
-    subject: Mapped[str] = mapped_column(String(255), primary_key=True)
+    id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    issuer: Mapped[str] = mapped_column(String(255))
+    subject: Mapped[str] = mapped_column(String(255))
     display_name: Mapped[str] = mapped_column(String(200))
     email: Mapped[str] = mapped_column(String(200))
     roles: Mapped[list[str]] = mapped_column(JSON)
@@ -68,11 +76,11 @@ class AgentToken(Base):
     """
 
     __tablename__ = "turnstile_agent_token"
-    __table_args__ = (UniqueConstraint("subject", "name"),)
+    __table_args__ = (UniqueConstraint("account_id", "name"),)
 
     id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
-    subject: Mapped[str] = mapped_column(
-        ForeignKey("turnstile_account.subject", ondelete="CASCADE")
+    account_id: Mapped[str] = mapped_column(
+        ForeignKey("turnstile_account.id", ondelete="CASCADE")
     )
     name: Mapped[str] = mapped_column(String(200))
     token_hash: Mapped[str] = mapped_column(String(64), unique=True)

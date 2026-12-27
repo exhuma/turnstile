@@ -86,7 +86,9 @@ Use `person` for everything that decides what others may do or see. That is why
 agent tokens need no permissions of their own.
 
 `caller.user` is a `Principal`: id, name, roles, e-mail address and whether
-they are an admin.
+they are an admin. Store the id, not the name or the address, with what belongs
+to a user. The library makes it up when somebody comes for the first time. It
+never changes, and it is not their id at the provider.
 `caller.agent` is the name of the agent, and `str(caller)` is made for logs.
 
 ### Routes for the web interface
@@ -139,6 +141,15 @@ Create a **confidential** client with the authorization code flow:
 claims has dots, and a dot within a name gets a backslash:
 `https://example\.org/roles`. Several ways are possible, and all roles found
 count. The claim in `user_id` must never change for a user.
+
+Users are recognised by that claim together with the address in `issuer`. If
+the provider moves to another address, everybody is a new user. To prevent
+that, change the column `issuer` in the table `turnstile_account` at the same
+time.
+
+That table is also the only link between the accounts of the provider and the
+users of the application. A backup of the application's database has to include
+it. Without it, everybody is a new user, too.
 
 Certificates given to `trust` are added to the usual ones. Public addresses
 stay reachable.
@@ -237,6 +248,6 @@ browser on the same machine might bring along:
 An agent has no token here, so its name is not known. It can't manage as long as
 it does not pretend to be the web interface.
 
-The user's id is `turnstile:fixed-user`. It never changes, and an account of a
-provider can't have it. To change to real accounts later, the application needs
+The user's id is `turnstile:fixed-user`. It never changes, and nobody who signs
+in can have it. To change to real accounts later, the application needs
 a way to hand over what belongs to this user.

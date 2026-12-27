@@ -17,7 +17,7 @@ from typing import Any
 from sqlalchemy import delete, select
 from sqlalchemy.orm import Session, sessionmaker
 
-from turnstile.agents import issued_at, remember
+from turnstile.agents import remember
 from turnstile.cipher import Cipher, UnreadableSecretError
 from turnstile.claims import with_names
 from turnstile.clock import Clock, utc_now
@@ -114,14 +114,15 @@ class Sessions:
         """
         cookie = new_token("session")
         now = self._clock()
-        user = self._names.user(content.claims)
         with self._database.begin() as database:
+            user = remember(database, content.claims, self._names, now)
             database.execute(
                 delete(BrowserSession).where(BrowserSession.expires_at <= now)
             )
             database.add(
                 BrowserSession(
                     id=hash_token(cookie),
+                    account_id=user.id,
                     content=self._seal(content),
                     expires_at=now
                     + min(self._lifetimes.idle, self._lifetimes.longest),
@@ -129,8 +130,12 @@ class Sessions:
                     renew_at=_renew_at(content, now),
                 )
             )
-            remember(database, user, issued_at(content.claims), now)
-        _log.info("Signed in: %s (%s)", user.display_name, user.subject)
+        _log.info(
+            "Signed in: %s (%s), whose id at the provider is %s",
+            user.display_name,
+            user.id,
+            self._names.subject(content.claims),
+        )
         return cookie
 
     def authenticate(self, cookie: str) -> ActiveSession:
@@ -174,7 +179,7 @@ class Sessions:
         if active is None:
             return None
         user = active.user
-        _log.info("Signed out: %s (%s)", user.display_name, user.subject)
+        _log.info("Signed out: %s (%s)", user.display_name, user.id)
         return active.content
 
     def _look_up(self, cookie: str) -> tuple[_Next, ActiveSession] | None:
@@ -236,9 +241,8 @@ class Sessions:
                 row.content = self._seal(content)
                 row.renew_at = _renew_at(content, self._clock())
                 row.renewing_until = None
-                user = self._names.user(content.claims)
-                issued = issued_at(content.claims)
-                remember(database, user, issued, self._clock())
+                remember(database, content.claims, self._names, self._clock())
+                user = self._names.user(content.claims, row.account_id)
             elif row is not None:
                 database.delete(row)
         if row is not None and content is not None:
@@ -270,9 +274,9 @@ class Sessions:
         )
         try:
             claims = self._provider.access_claims(tokens.access_token)
-            claims = with_names(claims, old.claims)
-            if self._names.user(claims).subject != active.user.subject:
+            if self._names.subject(claims) != self._names.subject(old.claims):
                 return None
+            claims = with_names(claims, old.claims)
         except UnavailableError, UnknownKeyError:
             return content
         except UnauthorizedError:
@@ -307,7 +311,7 @@ class Sessions:
         """
         try:
             content = SignedIn(**json.loads(self._cipher.decrypt(row.content)))
-            user = self._names.user(content.claims)
+            user = self._names.user(content.claims, row.account_id)
         except UnreadableSecretError, UnauthorizedError:
             return None
         return ActiveSession(

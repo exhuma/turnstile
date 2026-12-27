@@ -28,7 +28,7 @@ from turnstile.cipher import Cipher
 from turnstile.claims import ClaimNames
 from turnstile.errors import UnauthorizedError
 from turnstile.flow import safe_return_to
-from turnstile.identity import FIXED_USER, Caller
+from turnstile.identity import Caller
 from turnstile.provider import Provider, ProviderSettings, TokenSet
 from turnstile.web import (
     CSRF_HEADER,
@@ -208,7 +208,7 @@ def test_signing_in(browser: Browser, provider: FakeProvider) -> None:
     assert (page.json()["name"], page.json()["is_admin"]) == ("Ann", True)
     assert browser.http.get("/menu").json() is True
     assert browser.manage().json() == {
-        "text": "Ann (id-ann)",
+        "text": f"Ann ({page.json()['id']})",
         "roles": ["chef", "cook"],
         "admin": True,
         "email": "ann@pantry.test",
@@ -373,7 +373,6 @@ def test_tokens_that_are_not_valid(
         "ID token": provider.access_token(typ="ID"),
         "absurd date": provider.access_token(exp=10**18),
         "unknown agent token": "agent_abc",
-        "id of the fixed user": provider.access_token(sub=FIXED_USER.subject),
     }
     assert {why: _call(app, t).status_code for why, t in bad.items()} == (
         dict.fromkeys(bad, 401)
@@ -423,6 +422,19 @@ def test_provider_ends_the_session(
     clock.advance(timedelta(minutes=6))
     assert browser.http.get("/recipes").status_code == 401
     assert browser.http.get("/auth/session").json()["signed_in"] is False
+
+
+def test_session_never_changes_its_user(
+    browser: Browser, provider: FakeProvider, clock: FakeClock
+) -> None:
+    """
+    Ensure the session ends if the provider renews it for somebody else.
+    """
+    browser.sign_in()
+    provider.profile = {"sub": "id-ben"}
+    clock.advance(timedelta(minutes=6))
+    for _ in range(2):
+        assert browser.http.get("/recipes").status_code == 401
 
 
 @pytest.mark.parametrize("broken", ["/token", "/jwks"])
@@ -591,12 +603,13 @@ def test_agent_acts_for_its_owner(
     provider.profile["realm"] = {"roles": ["chef"]}
     browser.sign_in()
     token = browser.new_token("claude\n rc")
+    ann = browser.http.get("/auth/session").json()["id"]
     for used, agent in (
         (token, "claude rc"),
         (provider.access_token(azp="editor"), "editor"),
     ):
         assert _call(app, used).json() == {
-            "text": f"Ann (id-ann) via {agent}",
+            "text": f"Ann ({ann}) via {agent}",
             "roles": ["chef"],
             "admin": False,
             "email": "",
@@ -750,7 +763,7 @@ def test_user_without_a_usable_id() -> None:
     """
     for subject in ("", "a\nb", "x" * 256, 7):
         with pytest.raises(UnauthorizedError):
-            ClaimNames().user({"sub": subject})
+            ClaimNames().subject({"sub": subject})
 
 
 def test_signing_out_during_another_request(
