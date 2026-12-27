@@ -6,6 +6,7 @@ the application remembers the roles from the owner's latest sign-in, and the
 tokens rest when the owner stays away for too long.
 """
 
+import logging
 import uuid
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, replace
@@ -28,6 +29,8 @@ from turnstile.errors import (
 from turnstile.identity import Caller, Principal
 from turnstile.models import Account, AgentToken
 from turnstile.tokens import hash_token, new_token
+
+_log = logging.getLogger(__name__)
 
 #: Tells an agent token from a token of the provider.
 PREFIX = "agent"
@@ -102,6 +105,7 @@ def remember(
         except IntegrityError:
             pass  # Another request of the same user was faster.
         else:
+            _log.info("User created", extra={"user.id": user.id})
             return user
     elif not _changed(account, news) and now - account.last_seen_at < _VISIT:
         return user
@@ -247,9 +251,21 @@ class AgentTokens:
             .where(AgentToken.token_hash == hash_token(token))
         ).one_or_none()
         if found is None:
+            _log.warning(
+                "Token refused",
+                extra={"turnstile.reason": "unknown agent token"},
+            )
             raise UnauthorizedError("this token does not exist")
         name, account = found
         if self._clock() - account.last_seen_at > self._absence:
+            _log.warning(
+                "Token refused",
+                extra={
+                    "turnstile.reason": "owner absent",
+                    "user.id": account.id,
+                    "turnstile.agent.name": name,
+                },
+            )
             raise UnauthorizedError(
                 f"this token rests because its owner has not signed in for "
                 f"{self._absence.days} days; it works again once they do"

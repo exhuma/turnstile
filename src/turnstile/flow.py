@@ -6,7 +6,6 @@ import base64
 import hashlib
 import hmac
 import json
-import logging
 import secrets
 from dataclasses import dataclass
 from datetime import timedelta
@@ -25,8 +24,6 @@ from turnstile.tokens import hash_token
 
 #: So long a sign-in may take.
 TIME_LIMIT = timedelta(minutes=10)
-
-_log = logging.getLogger(__name__)
 
 
 class SignInFailedError(TurnstileError):
@@ -130,9 +127,6 @@ class SignInFlow:
             content = self._exchange(code, started)
             return self._sessions.start(content), started.return_to
         except (GrantRefusedError, UnauthorizedError) as error:
-            _log.warning(
-                "A sign-in failed: %s", str(error) or "the code was refused"
-            )
             raise SignInFailedError(
                 "the sign-in could not be completed; start again"
             ) from error

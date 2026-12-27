@@ -17,6 +17,7 @@ dependencies = [
     "cryptography>=50.0.2",
     "fastapi>=0.148.0",
     "httpx>=0.29.0",
+    "opentelemetry-api>=1.44",
     "pydantic>=2.12",
     "pyjwt[crypto]>=2.15.1",
     "sqlalchemy>=2.1.5",
@@ -28,6 +29,7 @@ postgresql = ["psycopg[binary]>=3.3.6"]
 [dependency-groups]
 dev = [
     "mypy>=1.18",
+    "opentelemetry-sdk>=1.44",
     "pytest>=9.1.1",
     "ruff>=0.17.1",
 ]
@@ -57,7 +59,7 @@ line-length = 80
 target-version = "py314"
 
 [tool.ruff.lint]
-select = ["E", "F", "I", "D", "C90", "B", "UP", "S", "TID251"]
+select = ["E", "F", "I", "D", "C90", "B", "UP", "S", "TID251", "G", "LOG", "TRY400", "T20"]
 # The project puts the quotes of a docstring on lines of their own.
 ignore = ["D200", "D203", "D212"]
 
@@ -72,5 +74,7 @@ max-complexity = 10
 
 [tool.ruff.lint.per-file-ignores]
 "tests/*" = ["S101"]
+# It takes the fixtures from another module.
+"tests/test_observability.py" = ["F811"]
 # The ban above is for migrations only.
 "!src/turnstile/migrations/versions/*" = ["TID251"]

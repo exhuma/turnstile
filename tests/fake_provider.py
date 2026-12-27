@@ -41,6 +41,7 @@ class FakeProvider:
         self.identity: dict[str, Any] = {"name": "Ann"}
         self.lifetime = 300
         self.broken: set[str] = set()
+        self.failing: set[str] = set()
         self.refreshes = 0
         self.revoked: list[str] = []
         self.asked: list[str] = []
@@ -187,6 +188,8 @@ def running(clock: FakeClock) -> Iterator[FakeProvider]:
                 body = b"{}" if self.path == "/jwks" else b"<html>"
             else:
                 body = json.dumps(answer()).encode()
+            if self.path in provider.failing:
+                status = 500
             self.send_response(200 if broken else status)
             self.send_header("Content-Length", str(len(body)))
             self.end_headers()

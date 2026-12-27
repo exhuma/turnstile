@@ -34,8 +34,6 @@ class Caller:
     *in_person* is true only for a request from the browser of the user.
     *agent* names the program that acts for them, if it is known. *claims* are
     the verified claims of the provider; there are none for an agent token.
-
-    ``str()`` gives a text for logs that contains the user and the agent.
     """
 
     user: Principal
@@ -43,12 +41,15 @@ class Caller:
     agent: str = ""
     claims: Mapping[str, Any] = field(default_factory=dict, repr=False)
 
-    def __str__(self) -> str:
+    @property
+    def log_attributes(self) -> dict[str, str]:
         """
-        Return for example ``Ann (1f3a) via laptop``.
+        Return who it is for logs and spans, without the name of a person.
         """
-        text = f"{self.user.display_name} ({self.user.id})"
-        return f"{text} via {self.agent}" if self.agent else text
+        found = {"user.id": self.user.id}
+        if self.agent:
+            found["turnstile.agent.name"] = self.agent
+        return found
 
 
 #: Everybody, in an application without sign-in. The id never changes, and
