@@ -3,5 +3,5 @@
 # -*- release-file: changelog-releases.yaml -*-
 # -*- issue-url-template: https://github.com/exhuma/turnstile/issues/{id} -*-
 # version   ; type    ; subject                       ; issues ;i;h; detail
-unreleased  ; added   ; Sign in with an identity provider or as a fixed user, and create tokens for agents ; ; ; ;
-unreleased  ; added   ; Report sign-ins, refusals and problems with the identity provider as logs and OpenTelemetry spans ; ; ; ;
+0.1.0       ; added   ; Sign in with an identity provider or as a fixed user, and create tokens for agents ; ; ; ;
+0.1.0       ; added   ; Report sign-ins, refusals and problems with the identity provider as logs and OpenTelemetry spans ; ; ; ;
