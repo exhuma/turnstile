@@ -1,0 +1,6 @@
+# -*- changelog-version: 2.0 -*-
+# -*- release-nodes: 3 -*-
+# -*- release-file: changelog-releases.yaml -*-
+# -*- issue-url-template: https://github.com/exhuma/turnstile/issues/{id} -*-
+# version   ; type    ; subject                       ; issues ;i;h; detail
+unreleased  ; added   ; Sign in with an identity provider or as a fixed user, and create tokens for agents ; ; ; ;
