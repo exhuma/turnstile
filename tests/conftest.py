@@ -11,11 +11,23 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import pytest
+from opentelemetry import trace
+from opentelemetry.sdk.trace import TracerProvider
+from opentelemetry.sdk.trace.export import SimpleSpanProcessor
+from opentelemetry.sdk.trace.export.in_memory_span_exporter import (
+    InMemorySpanExporter,
+)
 from sqlalchemy import Engine
 from sqlalchemy.orm import Session
 
 from turnstile.database import make_engine
 from turnstile.migrate import downgrade, upgrade
+
+# OpenTelemetry takes a provider only once per process.
+_EXPORTER = InMemorySpanExporter()
+_PROVIDER = TracerProvider()
+_PROVIDER.add_span_processor(SimpleSpanProcessor(_EXPORTER))
+trace.set_tracer_provider(_PROVIDER)
 
 
 class FakeClock:
@@ -69,3 +81,12 @@ def session(engine: Engine) -> Iterator[Session]:
     """
     with Session(engine) as session:
         yield session
+
+
+@pytest.fixture
+def spans() -> InMemorySpanExporter:
+    """
+    Collect the spans that end during a test.
+    """
+    _EXPORTER.clear()
+    return _EXPORTER

@@ -18,6 +18,7 @@ from pydantic import BaseModel
 from sqlalchemy.orm import Session, sessionmaker
 from starlette.datastructures import URL
 
+from turnstile._tracing import span
 from turnstile.agents import PREFIX, AgentTokens, recognise
 from turnstile.cipher import Cipher
 from turnstile.claims import agent_name
@@ -172,9 +173,12 @@ class SignIn:
             self._online = _Online(settings, settings.provider)
         else:
             _log.warning(
-                "Sign-in is off: whoever reaches this server is its admin. "
-                "Keep it on one machine. It only answers to: %s",
-                ", ".join(sorted(settings.fixed_user_hosts)),
+                "Sign-in is off, so whoever reaches this server is its admin",
+                extra={
+                    "turnstile.fixed_user.hosts": sorted(
+                        settings.fixed_user_hosts
+                    )
+                },
             )
 
     def identify(self, request: Request) -> Caller | None:
@@ -215,6 +219,7 @@ class SignIn:
         """
         found = self.caller(request)
         if not found.in_person:
+            _refused(request, "agent on a route for people", found)
             raise ForbiddenError(
                 "agents can't do this; use the web interface in a browser"
             )
@@ -286,13 +291,14 @@ class SignIn:
         # A website can point its own name at this machine. Its requests then
         # count as the same site, but they still carry that name.
         if _host(request) not in self._settings.fixed_user_hosts:
+            _refused(request, "unknown name of this server")
             raise ForbiddenError(
                 "this server has no sign-in, so it does not answer under "
                 "this address"
             )
         safe = request.method in _SAFE_METHODS
         if not safe and not _same_origin(request):
-            raise _cross_site()
+            raise _cross_site(request)
         if safe or request.headers.get(CSRF_HEADER) == "1":
             return Caller(user=FIXED_USER, in_person=True)
         return _FIXED_USERS_AGENT
@@ -346,12 +352,15 @@ class SignIn:
         """
         response: Response
         try:
-            cookie, return_to = self._connected.flow.complete(
-                code=code,
-                state=state,
-                cookie=request.cookies.get(self._state_cookie, ""),
-            )
+            with span("turnstile.sign_in.complete"):
+                cookie, return_to = self._connected.flow.complete(
+                    code=code,
+                    state=state,
+                    cookie=request.cookies.get(self._state_cookie, ""),
+                )
         except SignInFailedError as error:
+            reason = str(error.__cause__ or error) or "the code was refused"
+            _log.warning("Sign-in failed", extra={"turnstile.reason": reason})
             response = self._failure(error, 400)
         except UnavailableError as error:
             response = self._failure(error, 503)
@@ -411,11 +420,17 @@ class SignIn:
         Create an agent token. This answer is the only one that contains it.
         """
         response.headers.update(_PRIVATE)
-        user = self.person(request).user
+        caller = self.person(request)
         with self._settings.database.begin() as database:
-            entry, token = self._tokens(database).create(user, body.name)
+            entry, token = self._tokens(database).create(caller.user, body.name)
             answer = {"id": entry.id, "name": entry.name, "token": token}
-        _log.info("New agent token %r of %s", answer["name"], user.id)
+        _log.info(
+            "Agent token created",
+            extra={
+                "turnstile.agent_token.id": str(answer["id"]),
+                **caller.log_attributes,
+            },
+        )
         return answer
 
     def _delete_token(self, request: Request, token_id: uuid.UUID) -> None:
@@ -425,7 +440,13 @@ class SignIn:
         user = self.person(request).user
         with self._settings.database.begin() as database:
             self._tokens(database).delete(user, token_id)
-        _log.info("Agent token %s deleted by %s", token_id, user.id)
+        _log.info(
+            "Agent token deleted",
+            extra={
+                "turnstile.agent_token.id": str(token_id),
+                "user.id": user.id,
+            },
+        )
 
     @property
     def _connected(self) -> _Online:
@@ -511,7 +532,22 @@ def _bearer(request: Request) -> str:
     return token.strip()
 
 
-def _cross_site() -> CrossSiteError:
+def _refused(
+    request: Request, reason: str, caller: Caller | None = None
+) -> None:
+    _log.warning(
+        "Request refused",
+        extra={
+            "turnstile.reason": reason,
+            "http.request.method": request.method,
+            "url.path": request.url.path[:200],
+            **(caller.log_attributes if caller else {}),
+        },
+    )
+
+
+def _cross_site(request: Request) -> CrossSiteError:
+    _refused(request, "possibly from another website")
     return CrossSiteError(
         f"the request must come from this website and have the header "
         f"{CSRF_HEADER}: 1"
@@ -523,7 +559,7 @@ def _check_same_site(request: Request) -> None:
     Refuse a request that another website may have sent with the cookie.
     """
     if request.headers.get(CSRF_HEADER) != "1" or not _same_origin(request):
-        raise _cross_site()
+        raise _cross_site(request)
 
 
 def _same_origin(request: Request) -> bool:

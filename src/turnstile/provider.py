@@ -13,7 +13,7 @@ import ssl
 import threading
 import time
 from collections.abc import Iterator, Mapping
-from contextlib import contextmanager
+from contextlib import AbstractContextManager, contextmanager
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import Any
@@ -21,8 +21,10 @@ from urllib.parse import quote, urlencode
 
 import httpx
 import jwt
+from opentelemetry.trace import Span
 from pydantic import BaseModel
 
+from turnstile._tracing import span
 from turnstile.claims import ClaimNames
 from turnstile.errors import UnauthorizedError, UnavailableError
 from turnstile.tls import trust
@@ -183,6 +185,7 @@ class Provider:
             address = self._metadata().revocation_endpoint
             if address is not None:
                 self._post(
+                    "revocation",
                     address,
                     {
                         "token": refresh_token,
@@ -190,7 +193,7 @@ class Provider:
                     },
                 )
         except UnavailableError:
-            _log.warning("A refresh token could not be revoked.")
+            _log.warning("Refresh token not revoked")
 
     def sign_out_url(self, *, id_token: str, back_to: str) -> str | None:
         """
@@ -231,6 +234,7 @@ class Provider:
         if claims.get("typ") == "ID" or (
             same and not claims.keys().isdisjoint({"nonce", "at_hash"})
         ):
+            _refused("ID token")
             raise UnauthorizedError("an ID token can't be used here")
         return claims
 
@@ -265,9 +269,11 @@ class Provider:
             datetime.fromtimestamp(claims["exp"], UTC)
             return claims
         except jwt.ExpiredSignatureError as error:
+            # Agents learn by this that they need a new one.
+            _log.debug("Token expired")
             raise UnauthorizedError("the token has expired") from error
         except (jwt.PyJWTError, OverflowError, ValueError, OSError) as error:
-            _log.info("Refused a token: %s", type(error).__name__)
+            _refused(type(error).__name__)
             raise UnauthorizedError("the token is not valid") from error
 
     def _key(self, token: str) -> jwt.PyJWK:
@@ -291,6 +297,7 @@ class Provider:
                 raise
             return known
         if name not in self._keys:
+            _refused("unknown key")
             raise UnknownKeyError("the token has an unknown signature")
         return self._keys[name]
 
@@ -332,18 +339,19 @@ class Provider:
         base = (settings.address or settings.issuer).rstrip("/")
         address = f"{base}/.well-known/openid-configuration"
         try:
-            with self._http() as http:
+            with _request("discovery", address), self._http() as http:
                 response = http.get(address).raise_for_status()
             metadata = _Metadata.model_validate_json(response.content)
         except (httpx.HTTPError, httpx.InvalidURL, ValueError) as error:
-            _log.warning("Can't read %s: %s", address, type(error).__name__)
-            raise _unavailable() from error
+            raise _failed("discovery", address, error) from error
         # Under another address, a provider may give itself another name.
         if not settings.address and metadata.issuer != settings.issuer:
             _log.error(
-                "The identity provider calls itself %r, but %r is configured.",
-                metadata.issuer,
-                settings.issuer,
+                "Identity provider has another issuer than configured",
+                extra={
+                    "turnstile.provider.issuer": metadata.issuer,
+                    "turnstile.provider.configured_issuer": settings.issuer,
+                },
             )
             raise _unavailable()
         try:
@@ -353,36 +361,36 @@ class Provider:
                 ssl_context=settings.tls,
             )
         except jwt.PyJWKClientError as error:
-            _log.warning("The provider's jwks_uri can't be used.")
-            raise _unavailable() from error
+            raise _failed("keys", metadata.jwks_uri, error) from error
         return metadata, keys
 
     def _grant(self, form: dict[str, str]) -> TokenSet:
-        response = self._post(self._metadata().token_endpoint, form)
+        address = self._metadata().token_endpoint
+        response = self._post("token", address, form)
         if response.status_code in {400, 401}:
             error = _error_code(response)
-            _log.info("The identity provider refused a grant: %s", error)
             if error == "invalid_grant":
                 raise GrantRefusedError
             # Anything else is a mistake in the configuration, not the user's.
-            _log.error("Check the client at the identity provider: %s", error)
+            _log.error(
+                "Identity provider refused the client",
+                extra={"turnstile.provider.error": error},
+            )
             raise _unavailable()
         try:
             response.raise_for_status()
             found = _Tokens.model_validate_json(response.content)
         except (httpx.HTTPError, ValueError) as error:
-            _log.warning(
-                "The token endpoint answered with status %d.",
-                response.status_code,
-            )
-            raise _unavailable() from error
+            raise _failed("token", address, error) from error
         return TokenSet(
             access_token=found.access_token,
             refresh_token=found.refresh_token or "",
             id_token=found.id_token or "",
         )
 
-    def _post(self, address: str, form: dict[str, str]) -> httpx.Response:
+    def _post(
+        self, kind: str, address: str, form: dict[str, str]
+    ) -> httpx.Response:
         """
         Send a form as the client that the provider knows.
         """
@@ -399,11 +407,14 @@ class Provider:
             encoded = base64.b64encode(pair.encode()).decode()
             headers["Authorization"] = f"Basic {encoded}"
         try:
-            with self._http() as http:
-                return http.post(address, data=form, headers=headers)
+            with _request(kind, address) as request, self._http() as http:
+                response = http.post(address, data=form, headers=headers)
+                request.set_attribute(
+                    "http.response.status_code", response.status_code
+                )
+                return response
         except (httpx.HTTPError, httpx.InvalidURL) as error:
-            _log.warning("No answer from %s", address)
-            raise _unavailable() from error
+            raise _failed(kind, address, error) from error
 
     def _http(self) -> httpx.Client:
         return httpx.Client(timeout=_TIMEOUT_SECONDS, verify=self.settings.tls)
@@ -411,11 +422,46 @@ class Provider:
 
 def _fetch_keys(client: jwt.PyJWKClient) -> dict[str | None, jwt.PyJWK]:
     try:
-        keys = client.get_signing_keys(refresh=True)
-    except (jwt.PyJWTError, ValueError) as error:
-        _log.warning("Can't read the keys of the identity provider.")
-        raise _unavailable() from error
+        with _request("keys", client.uri):
+            keys = client.get_signing_keys(refresh=True)
+    except (jwt.PyJWTError, httpx.InvalidURL, ValueError) as error:
+        raise _failed("keys", client.uri, error) from error
     return {key.key_id: key for key in keys}
+
+
+def _request(kind: str, address: str) -> AbstractContextManager[Span]:
+    """
+    Return the span of a request. *kind* says what is asked for.
+    """
+    url = httpx.URL(address)
+    return span(
+        "turnstile.provider.request",
+        {
+            "turnstile.provider.request.kind": kind,
+            "server.address": url.host,
+            "server.port": url.port or (80 if url.scheme == "http" else 443),
+        },
+        client=True,
+    )
+
+
+def _failed(kind: str, address: str, error: Exception) -> UnavailableError:
+    """
+    Note the reason for operators. The user only learns that it failed.
+    """
+    extra: dict[str, str | int] = {
+        "turnstile.provider.request.kind": kind,
+        "url.full": address,
+        "error.type": type(error).__name__,
+    }
+    if isinstance(error, httpx.HTTPStatusError):
+        extra["http.response.status_code"] = error.response.status_code
+    _log.warning("Identity provider request failed", extra=extra)
+    return _unavailable()
+
+
+def _refused(reason: str) -> None:
+    _log.warning("Token refused", extra={"turnstile.reason": reason})
 
 
 def _unavailable() -> UnavailableError:

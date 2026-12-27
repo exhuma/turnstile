@@ -24,8 +24,8 @@ An application that is set to both, or to neither, does not start.
 | Can manage and approve (`sign_in.person`) | yes | no |
 | Can be an admin | yes | no |
 
-An agent never gets a user of its own. Logs name both, for example
-`Ann (1f3a) via laptop`.
+An agent never gets a user of its own. [Logs](observability.md) name both, the
+user and the agent.
 
 ## Add it to an application
 
@@ -89,7 +89,9 @@ agent tokens need no permissions of their own.
 they are an admin. Store the id, not the name or the address, with what belongs
 to a user. The library makes it up when somebody comes for the first time. It
 never changes, and it is not their id at the provider.
-`caller.agent` is the name of the agent, and `str(caller)` is made for logs.
+`caller.agent` is the name of the agent. For your own logs and spans, use
+`caller.log_attributes`: it has the user's id and the agent, but not the name of
+the person.
 
 ### Routes for the web interface
 

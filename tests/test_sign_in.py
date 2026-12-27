@@ -93,7 +93,8 @@ def _application(sign_in: SignIn) -> FastAPI:
 
     def describe(caller: Caller) -> dict[str, Any]:
         return {
-            "text": str(caller),
+            "name": caller.user.display_name,
+            "who": caller.log_attributes,
             "roles": sorted(caller.user.roles),
             "admin": caller.user.is_admin,
             "email": caller.user.email,
@@ -208,7 +209,8 @@ def test_signing_in(browser: Browser, provider: FakeProvider) -> None:
     assert (page.json()["name"], page.json()["is_admin"]) == ("Ann", True)
     assert browser.http.get("/menu").json() is True
     assert browser.manage().json() == {
-        "text": f"Ann ({page.json()['id']})",
+        "name": "Ann",
+        "who": {"user.id": page.json()["id"]},
         "roles": ["chef", "cook"],
         "admin": True,
         "email": "ann@pantry.test",
@@ -396,7 +398,7 @@ def test_session_is_renewed_once(
         )
     assert [answer.json()["roles"] for answer in answers] == [["cook"]] * 4
     assert provider.refreshes == 1
-    assert "Ann" in answers[0].json()["text"]
+    assert answers[0].json()["name"] == "Ann"
 
 
 def test_short_lived_tokens_are_used(
@@ -609,7 +611,8 @@ def test_agent_acts_for_its_owner(
         (provider.access_token(azp="editor"), "editor"),
     ):
         assert _call(app, used).json() == {
-            "text": f"Ann ({ann}) via {agent}",
+            "name": "Ann",
+            "who": {"user.id": ann, "turnstile.agent.name": agent},
             "roles": ["chef"],
             "admin": False,
             "email": "",
@@ -623,7 +626,7 @@ def test_agent_acts_for_its_owner(
         )
         assert more.status_code == 403
     # The access token had no name, and must not wipe out the known one.
-    assert "Ann" in _call(app, token).json()["text"]
+    assert _call(app, token).json()["name"] == "Ann"
 
 
 @pytest.mark.parametrize(

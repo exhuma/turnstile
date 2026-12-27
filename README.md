@@ -74,6 +74,7 @@ example has a fixed user:
 
 [Sign-in](docs/sign-in.md) describes how to connect an identity provider, what
 the web interface has to do and what agents may do.
+[Logs and traces](docs/observability.md) lists what the library reports.
 
 With SQLite, create the engine with `make_engine`: the library relies on its
 settings for foreign keys and transactions. If your application uses Alembic,

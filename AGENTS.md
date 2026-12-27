@@ -19,6 +19,10 @@ Read `README.md` for the purpose, the use and the commands.
   one writer at a time.
 - Never write a token, code or cookie to a log or an error message. The message
   of a `TurnstileError` can be shown to the user.
+- Log messages never change; values go into `extra`. No names or e-mail
+  addresses of people, only `user.id`. New logs and spans go into
+  `docs/observability.md` and into a test: others build alerts on them.
+- No metrics in here. They belong to the application.
 - A change to a table needs a migration in `src/turnstile/migrations/versions`.
   A released migration is never edited. Migrations never import from
   `turnstile`: they have to run unchanged while the library moves on. Use plain

@@ -17,6 +17,7 @@ from typing import Any
 from sqlalchemy import delete, select
 from sqlalchemy.orm import Session, sessionmaker
 
+from turnstile._tracing import span
 from turnstile.agents import remember
 from turnstile.cipher import Cipher, UnreadableSecretError
 from turnstile.claims import with_names
@@ -131,10 +132,13 @@ class Sessions:
                 )
             )
         _log.info(
-            "Signed in: %s (%s), whose id at the provider is %s",
-            user.display_name,
-            user.id,
-            self._names.subject(content.claims),
+            "Signed in",
+            extra={
+                "user.id": user.id,
+                "turnstile.provider.subject": self._names.subject(
+                    content.claims
+                ),
+            },
         )
         return cookie
 
@@ -144,16 +148,30 @@ class Sessions:
 
         Raise UnauthorizedError if it has ended.
         """
-        for _ in range(_WAITS):
-            found = self._look_up(cookie)
-            if found is None:
-                raise _ended()
-            step, active = found
-            if step is _Next.USE:
-                return active
-            if step is _Next.RENEW:
+        step, active = self._step(cookie)
+        if step is _Next.WAIT:
+            with span("turnstile.session.wait"):
+                step, active = self._wait(cookie)
+        if step is _Next.RENEW:
+            with span("turnstile.session.renew"):
                 return self._renew(cookie, active)
+        return active
+
+    def _step(self, cookie: str) -> tuple[_Next, ActiveSession]:
+        found = self._look_up(cookie)
+        if found is None:
+            raise _ended()
+        return found
+
+    def _wait(self, cookie: str) -> tuple[_Next, ActiveSession]:
+        """
+        Wait until another request has renewed the session.
+        """
+        for _ in range(_WAITS):
             time.sleep(_WAIT_SECONDS)
+            step, active = self._step(cookie)
+            if step is not _Next.WAIT:
+                return step, active
         raise _not_renewed()
 
     def peek(self, cookie: str) -> ActiveSession | None:
@@ -178,8 +196,7 @@ class Sessions:
             database.delete(row)
         if active is None:
             return None
-        user = active.user
-        _log.info("Signed out: %s (%s)", user.display_name, user.id)
+        _log.info("Signed out", extra={"user.id": active.user.id})
         return active.content
 
     def _look_up(self, cookie: str) -> tuple[_Next, ActiveSession] | None:
@@ -252,6 +269,11 @@ class Sessions:
         if content is not None:
             # The user has signed out in the meantime.
             self._provider.revoke(content.refresh_token)
+        else:
+            _log.info(
+                "Session ended by the provider",
+                extra={"user.id": active.user.id},
+            )
         raise _ended()
 
     def _refreshed(self, active: ActiveSession) -> SignedIn | None:
@@ -312,7 +334,12 @@ class Sessions:
         try:
             content = SignedIn(**json.loads(self._cipher.decrypt(row.content)))
             user = self._names.user(content.claims, row.account_id)
-        except UnreadableSecretError, UnauthorizedError:
+        except UnreadableSecretError:
+            _log.warning(
+                "Stored session unreadable", extra={"user.id": row.account_id}
+            )
+            return None
+        except UnauthorizedError:
             return None
         return ActiveSession(
             user=user, content=content, expires_at=row.expires_at
