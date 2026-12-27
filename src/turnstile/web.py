@@ -415,7 +415,7 @@ class SignIn:
         with self._settings.database.begin() as database:
             entry, token = self._tokens(database).create(user, body.name)
             answer = {"id": entry.id, "name": entry.name, "token": token}
-        _log.info("New agent token %r of %s", answer["name"], user.subject)
+        _log.info("New agent token %r of %s", answer["name"], user.id)
         return answer
 
     def _delete_token(self, request: Request, token_id: uuid.UUID) -> None:
@@ -425,7 +425,7 @@ class SignIn:
         user = self.person(request).user
         with self._settings.database.begin() as database:
             self._tokens(database).delete(user, token_id)
-        _log.info("Agent token %s deleted by %s", token_id, user.subject)
+        _log.info("Agent token %s deleted by %s", token_id, user.id)
 
     @property
     def _connected(self) -> _Online:
@@ -478,7 +478,7 @@ class _Online:
 def _page(user: Principal, **more: Any) -> _Page:
     return _Page(
         signed_in=True,
-        id=user.subject,
+        id=user.id,
         name=user.display_name,
         is_admin=user.is_admin,
         **more,

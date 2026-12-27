@@ -2,13 +2,16 @@
 The tables of the library in both databases.
 """
 
-from datetime import datetime, timedelta, timezone
+from concurrent.futures import ThreadPoolExecutor, wait
+from datetime import UTC, datetime, timedelta, timezone
 
 from alembic.autogenerate import compare_metadata
 from alembic.migration import MigrationContext
 from sqlalchemy import Engine, select
 from sqlalchemy.orm import Session
 
+from turnstile.agents import remember
+from turnstile.claims import ClaimNames
 from turnstile.database import Base
 from turnstile.models import Account
 
@@ -33,6 +36,8 @@ def test_dates_keep_their_moment(session: Session) -> None:
     )
     session.add(
         Account(
+            id="1f3a",
+            issuer="https://idp.test",
             subject="id-ann",
             display_name="Ann",
             email="",
@@ -44,3 +49,45 @@ def test_dates_keep_their_moment(session: Session) -> None:
     session.expire_all()
     stored = session.scalars(select(Account)).one().last_seen_at
     assert stored.isoformat() == "2026-01-01T03:00:00+00:00"
+
+
+NOW = datetime(2026, 1, 1, 12, tzinfo=UTC)
+
+
+def _id(session: Session, issuer: str, subject: str) -> str:
+    claims = {"iss": issuer, "sub": subject}
+    return remember(session, claims, ClaimNames(), NOW).id
+
+
+def test_users_have_an_id_of_our_own(session: Session) -> None:
+    """
+    Ensure it stays the same, and two providers can use the same id.
+    """
+    ann = _id(session, "https://one.test", "7")
+    session.commit()
+    assert _id(session, "https://one.test", "7") == ann
+    others = {
+        _id(session, "https://two.test", "7"),
+        _id(session, "https://one.test", "8"),
+    }
+    assert len({ann, "7", "8", *others}) == 5
+
+
+def test_first_visit_with_two_requests(engine: Engine) -> None:
+    """
+    Ensure a new user gets one id when two requests arrive together.
+    """
+
+    def second_request() -> str:
+        with Session(engine) as session:
+            found = _id(session, "https://one.test", "7")
+            session.commit()
+            return found
+
+    with Session(engine) as session, ThreadPoolExecutor(1) as pool:
+        first = _id(session, "https://one.test", "7")
+        second = pool.submit(second_request)
+        # It has to wait for us. If it doesn't, it is done long before this.
+        wait([second], timeout=0.5)
+        session.commit()
+        assert second.result() == first

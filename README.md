@@ -89,11 +89,12 @@ turnstile answers one question: **who sends this request?**
 | Sign people in and out, and keep their sessions | Offer the buttons and pages for it |
 | Create, list, check and delete the tokens of agents | Show them to their owner |
 | Tell the roles from the provider, and who is an admin | Decide what a role or an admin may do |
+| Give each user an id that never changes | Store it with what belongs to the user |
 | Tell people and agents apart | Choose for each route whether agents may use it |
 | Trust the operator's own certificate authorities when it calls the provider | Read the configuration, and keep the encryption key |
 | Bring its own tables up to date | Provide the database |
 
-It has no passwords of its own, no list of users to maintain and no permissions.
+It has no passwords of its own, no users to maintain and no permissions.
 
 ## Develop
 

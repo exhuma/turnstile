@@ -8,7 +8,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from turnstile.errors import UnauthorizedError
-from turnstile.identity import FIXED_USER, Principal
+from turnstile.identity import Principal
 
 #: They belong together: the second says what the first is worth.
 _EMAIL = ("email", "email_verified")
@@ -41,28 +41,36 @@ class ClaimNames:
             if not all(_keys(path)):
                 raise ValueError(f"the claim {path!r} has an empty key")
 
-    def user(self, claims: Mapping[str, Any]) -> Principal:
+    def subject(self, claims: Mapping[str, Any]) -> str:
         """
-        Return the user that verified *claims* describe.
+        Return the id by which the provider knows the user.
 
-        Raise UnauthorizedError if they have no usable id.
+        Raise UnauthorizedError if verified *claims* have no usable one.
         """
         subject = claims.get(self.user_id)
         if (
             not isinstance(subject, str)
             or not subject.isprintable()
             or not 0 < len(subject) <= 255
-            or subject == FIXED_USER.subject
         ):
             raise UnauthorizedError(
                 f"the token has no usable claim {self.user_id!r}"
             )
+        return subject
+
+    def user(self, claims: Mapping[str, Any], id_: str) -> Principal:
+        """
+        Return the user that verified *claims* describe, with our own *id_*.
+
+        Raise UnauthorizedError if the provider's id is not usable.
+        """
+        subject = self.subject(claims)
         roles = self._roles(claims)
         email = _text(claims, "email")
         # Some providers write the answer as a text.
         verified = claims.get("email_verified", True) in (True, "true")
         return Principal(
-            subject=subject,
+            id=id_,
             display_name=_text(claims, "name")
             or _text(claims, "preferred_username")
             or email

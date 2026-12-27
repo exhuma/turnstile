@@ -8,11 +8,11 @@ tokens rest when the owner stays away for too long.
 
 import uuid
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
-from sqlalchemy import select
+from sqlalchemy import Select, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
@@ -57,48 +57,56 @@ def recognise(
 
     Such a token often has no name. The one from the last sign-in is used then.
     """
-    user = names.user(claims)
-    account = session.get(Account, user.subject)
+    account = _find(session, claims, names)
     if account is not None:
         if "email_verified" not in claims:
             # The sign-in may have said that it is not verified.
             claims = {k: v for k, v in claims.items() if k != "email"}
         known = {"name": account.display_name, "email": account.email}
-        user = names.user(with_names(claims, known))
-    remember(session, user, issued_at(claims), now)
-    return user
+        claims = with_names(claims, known)
+    return remember(session, claims, names, now)
 
 
 def remember(
-    session: Session, user: Principal, issued: datetime | None, now: datetime
-) -> None:
+    session: Session,
+    claims: Mapping[str, Any],
+    names: ClaimNames,
+    now: datetime,
+) -> Principal:
     """
-    Note what a token of the provider, issued at *issued*, says about *user*.
+    Note what a token of the provider says about its user. Return the user.
 
-    An older token never brings back roles that a newer one no longer has.
+    Whoever is new gets an id. An older token never brings back roles that a
+    newer one no longer has.
     """
+    account = _find(session, claims, names)
+    user = names.user(claims, account.id if account else str(uuid.uuid4()))
     news = {
         "display_name": user.display_name,
         "email": user.email,
         "roles": sorted(user.roles),
-        "issued_at": issued,
+        "issued_at": issued_at(claims),
     }
-    account = session.get(Account, user.subject)
     if account is None:
         try:
             with session.begin_nested():
                 session.add(
-                    Account(subject=user.subject, last_seen_at=now, **news)
+                    Account(
+                        id=user.id,
+                        issuer=claims["iss"],
+                        subject=names.subject(claims),
+                        last_seen_at=now,
+                        **news,
+                    )
                 )
         except IntegrityError:
             pass  # Another request of the same user was faster.
         else:
-            return
+            return user
     elif not _changed(account, news) and now - account.last_seen_at < _VISIT:
-        return
+        return user
     account = session.scalars(
-        select(Account)
-        .where(Account.subject == user.subject)
+        _account_of(claims, names)
         .with_for_update()
         .execution_options(populate_existing=True)
     ).one()
@@ -106,6 +114,22 @@ def remember(
     if _changed(account, news):
         for name, value in news.items():
             setattr(account, name, value)
+    return replace(user, id=account.id)
+
+
+def _find(
+    session: Session, claims: Mapping[str, Any], names: ClaimNames
+) -> Account | None:
+    return session.scalars(_account_of(claims, names)).one_or_none()
+
+
+def _account_of(
+    claims: Mapping[str, Any], names: ClaimNames
+) -> Select[Account]:
+    return select(Account).where(
+        Account.issuer == claims["iss"],
+        Account.subject == names.subject(claims),
+    )
 
 
 def _changed(account: Account, news: Mapping[str, Any]) -> bool:
@@ -163,7 +187,7 @@ class AgentTokens:
             raise InvalidError("name: must have 1 to 200 characters")
         token = new_token(PREFIX)
         entry = AgentToken(
-            subject=user.subject,
+            account_id=user.id,
             name=name,
             token_hash=hash_token(token),
             created_at=self._clock(),
@@ -188,15 +212,15 @@ class AgentTokens:
         query = (
             select(AgentToken, Account.display_name)
             .join(Account)
-            .order_by(Account.display_name, Account.subject, AgentToken.name)
+            .order_by(Account.display_name, Account.id, AgentToken.name)
         )
         if not everyone:
-            query = query.where(AgentToken.subject == user.subject)
+            query = query.where(AgentToken.account_id == user.id)
         return [
             TokenInfo(
                 id=token.id,
                 name=token.name,
-                owner_id=token.subject,
+                owner_id=token.account_id,
                 owner_name=owner,
                 created_at=token.created_at,
             )
@@ -208,9 +232,7 @@ class AgentTokens:
         Delete a token of the user or, for an admin, of anybody.
         """
         token = self._session.get(AgentToken, token_id)
-        if token is None or (
-            token.subject != user.subject and not user.is_admin
-        ):
+        if token is None or (token.account_id != user.id and not user.is_admin):
             raise NotFoundError("this token does not exist")
         self._session.delete(token)
         self._session.flush()
@@ -234,7 +256,7 @@ class AgentTokens:
             )
         return Caller(
             user=Principal(
-                subject=account.subject,
+                id=account.id,
                 display_name=account.display_name,
                 roles=frozenset(account.roles),
                 email=account.email,
