@@ -35,6 +35,9 @@ are attributes of the log record (`extra`).
 
 - **The two errors are mistakes in the configuration.** Nobody can sign in until
   they are corrected.
+- **`no required role`** is the `turnstile.reason` of `Sign-in failed` and `Token
+  refused` when somebody [may not use the application](sign-in.md#who-gets-in).
+  Many of them can mean that strangers register at the provider.
 - **`Stored session unreadable`** appears when the encryption key has changed.
   These people have to sign in again.
 - **Expired tokens** are only logged on the level debug, as `Token expired`.

@@ -3,5 +3,6 @@
 # -*- release-file: changelog-releases.yaml -*-
 # -*- issue-url-template: https://github.com/exhuma/turnstile/issues/{id} -*-
 # version   ; type    ; subject                       ; issues ;i;h; detail
+0.2.0       ; added   ; Let only people with certain roles in, with ``ClaimNames(required_roles=...)`` ; ; ; ;
 0.1.0       ; added   ; Sign in with an identity provider or as a fixed user, and create tokens for agents ; ; ; ;
 0.1.0       ; added   ; Report sign-ins, refusals and problems with the identity provider as logs and OpenTelemetry spans ; ; ; ;

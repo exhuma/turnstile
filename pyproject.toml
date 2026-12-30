@@ -1,6 +1,6 @@
 [project]
 name = "turnstile"
-version = "0.1.0"
+version = "0.2.0"
 description = "Sign-in for self-hosted FastAPI applications and the agents of their users"
 readme = "README.md"
 license = "MIT"

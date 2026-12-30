@@ -7,7 +7,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Any
 
-from turnstile.errors import UnauthorizedError
+from turnstile.errors import NoAccessError, UnauthorizedError
 from turnstile.identity import Principal
 
 #: They belong together: the second says what the first is worth.
@@ -24,12 +24,17 @@ class ClaimNames:
     belongs to a key as ``\.``. All roles that are found count. Whoever has
     one of *admin_roles* runs the instance.
 
+    With *required_roles*, only people who have one of them, or one of
+    *admin_roles*, get into the application. Without, everybody whom the
+    provider lets in does.
+
     Raise ValueError if a name or key is empty.
     """
 
     user_id: str = "sub"
     roles: tuple[str, ...] = ("roles",)
     admin_roles: frozenset[str] = frozenset()
+    required_roles: frozenset[str] = frozenset()
 
     def __post_init__(self) -> None:
         """
@@ -79,6 +84,25 @@ class ClaimNames:
             is_admin=bool(roles & self.admin_roles),
             email=email if verified else "",
         )
+
+    def admits(self, user: Principal) -> bool:
+        """
+        Tell whether the user may use the application at all.
+        """
+        # Not "is_admin": that is never set for the agents of an admin.
+        return not self.required_roles or bool(
+            user.roles & (self.required_roles | self.admin_roles)
+        )
+
+    def require_access(self, user: Principal) -> None:
+        """
+        Raise NoAccessError if the user may not use the application.
+        """
+        if not self.admits(user):
+            raise NoAccessError(
+                "your account may not use this application; ask the people "
+                "who run it for access"
+            )
 
     def _roles(self, claims: Mapping[str, Any]) -> frozenset[str]:
         found: set[str] = set()
