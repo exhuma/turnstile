@@ -18,7 +18,7 @@ There are no releases on PyPI. Pin a git tag instead:
 
 ```toml
 dependencies = [
-    "turnstile[postgresql] @ git+https://github.com/exhuma/turnstile@v0.1.0",
+    "turnstile[postgresql] @ git+https://github.com/exhuma/turnstile@v0.2.0",
 ]
 ```
 
