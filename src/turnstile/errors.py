@@ -33,6 +33,12 @@ class ForbiddenError(TurnstileError):
     """
 
 
+class NoAccessError(ForbiddenError):
+    """
+    The user is known to the provider but may not use the application.
+    """
+
+
 class CrossSiteError(ForbiddenError):
     """
     The request may come from another website that the user has open.

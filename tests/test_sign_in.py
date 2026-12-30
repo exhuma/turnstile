@@ -141,7 +141,20 @@ def provider(clock: FakeClock) -> Iterator[FakeProvider]:
 
 
 @pytest.fixture
-def app(engine: Engine, provider: FakeProvider, clock: FakeClock) -> FastAPI:
+def required_roles() -> frozenset[str]:
+    """
+    Provide the roles needed to get in: none, unless a test says otherwise.
+    """
+    return frozenset()
+
+
+@pytest.fixture
+def app(
+    engine: Engine,
+    provider: FakeProvider,
+    clock: FakeClock,
+    required_roles: frozenset[str],
+) -> FastAPI:
     """
     Provide the application, connected to the provider.
     """
@@ -160,6 +173,7 @@ def app(engine: Engine, provider: FakeProvider, clock: FakeClock) -> FastAPI:
                     claims=ClaimNames(
                         roles=("realm.roles", r"https://pantry\.test/groups"),
                         admin_roles=frozenset({"chef"}),
+                        required_roles=required_roles,
                     ),
                 ),
                 clock=clock,
@@ -627,6 +641,87 @@ def test_agent_acts_for_its_owner(
         assert more.status_code == 403
     # The access token had no name, and must not wipe out the known one.
     assert _call(app, token).json()["name"] == "Ann"
+
+
+_ONLY_COOKS = pytest.mark.parametrize(
+    "required_roles", [frozenset({"cook", "waiter"})]
+)
+
+
+@_ONLY_COOKS
+@pytest.mark.parametrize(
+    ("role", "status"), [("cook", 200), ("chef", 200), ("guest", 403)]
+)
+def test_only_people_with_a_required_role_get_in(
+    app: FastAPI,
+    browser: Browser,
+    provider: FakeProvider,
+    engine: Engine,
+    role: str,
+    status: int,
+) -> None:
+    """
+    Ensure others get neither a session nor an account, nor do their agents.
+    """
+    provider.profile["realm"] = {"roles": [role]}
+    back = browser.http.get("/auth/callback", params=browser.start())
+    assert back.status_code == status, back.text
+    with engine.connect() as connection:
+        accounts = connection.execute(
+            text("SELECT count(*) FROM turnstile_account")
+        ).scalar_one()
+    answer = _call(app, provider.access_token())
+    assert answer.status_code == status, "an access token of the provider"
+    page = browser.http.get("/auth/session").json()
+    if status == 200:
+        assert (page["signed_in"], accounts) == (True, 1)
+        return
+    assert "ask the people who run it" in back.text
+    assert (page["signed_in"], accounts) == (False, 0)
+    assert answer.json()["code"] == "forbidden"
+    assert len(provider.revoked) == 1
+
+
+@_ONLY_COOKS
+def test_losing_the_required_role(
+    app: FastAPI, browser: Browser, provider: FakeProvider, clock: FakeClock
+) -> None:
+    """
+    Ensure the session ends with the next renewal, and the agents stop too.
+    """
+    provider.profile["realm"] = {"roles": ["cook"]}
+    browser.sign_in()
+    token = browser.new_token()
+    assert _call(app, token).status_code == 200
+
+    provider.profile["realm"] = {"roles": []}
+    clock.advance(timedelta(minutes=6))
+    assert browser.http.get("/recipes").status_code == 401
+    assert browser.http.get("/auth/session").json()["signed_in"] is False
+    assert len(provider.revoked) == 1
+    assert _call(app, token).status_code == 403
+
+    provider.profile["realm"] = {"roles": ["cook"]}
+    browser.sign_in()
+    assert _call(app, token).status_code == 200
+    provider.profile["realm"] = {"roles": []}
+    back = browser.http.get("/auth/callback", params=browser.start())
+    assert back.status_code == 403
+    assert _call(app, token).status_code == 403, "after a refused sign-in"
+
+
+def test_required_role_counts_for_open_sessions(
+    browser: Browser, provider: FakeProvider, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """
+    Ensure an operator who starts to ask for a role need not end sessions.
+    """
+    provider.profile["realm"] = {"roles": ["guest"]}
+    browser.sign_in()
+    assert browser.http.get("/recipes").status_code == 200
+    # The same as a restart with another setting: the names are frozen.
+    monkeypatch.setattr(ClaimNames, "admits", lambda *_: False)
+    assert browser.http.get("/recipes").status_code == 401
 
 
 @pytest.mark.parametrize(

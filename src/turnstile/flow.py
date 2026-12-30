@@ -16,7 +16,7 @@ from sqlalchemy.orm import Session, sessionmaker
 from turnstile.cipher import Cipher, UnreadableSecretError
 from turnstile.claims import with_names
 from turnstile.clock import Clock, utc_now
-from turnstile.errors import TurnstileError, UnauthorizedError
+from turnstile.errors import NoAccessError, TurnstileError, UnauthorizedError
 from turnstile.models import StartedSignIn
 from turnstile.provider import GrantRefusedError, Provider
 from turnstile.sessions import Sessions, SignedIn
@@ -110,7 +110,8 @@ class SignInFlow:
         Return the cookie of the new session, and where to go on.
 
         *cookie* is the state that the browser got at the start. Raise
-        SignInFailedError if anything does not fit.
+        SignInFailedError if anything does not fit, and NoAccessError if the
+        user may not use the application.
         """
         if not state or not hmac.compare_digest(
             state.encode(), cookie.encode()
@@ -125,7 +126,12 @@ class SignInFlow:
             )
         try:
             content = self._exchange(code, started)
-            return self._sessions.start(content), started.return_to
+            try:
+                return self._sessions.start(content), started.return_to
+            except NoAccessError:
+                if content.refresh_token:
+                    self._provider.revoke(content.refresh_token)
+                raise
         except (GrantRefusedError, UnauthorizedError) as error:
             raise SignInFailedError(
                 "the sign-in could not be completed; start again"

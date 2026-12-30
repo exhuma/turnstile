@@ -30,12 +30,13 @@ from tests.test_sign_in import (  # the fixtures as well
     browser,
     clock,
     provider,
+    required_roles,
 )
 from turnstile.cipher import Cipher
 from turnstile.models import BrowserSession
 from turnstile.provider import Provider, TokenSet
 
-__all__ = ["app", "browser", "clock", "provider"]  # fixtures
+__all__ = ["app", "browser", "clock", "provider", "required_roles"]  # fixtures
 
 _STANDARD = vars(logging.makeLogRecord({})).keys() | {"message", "asctime"}
 
@@ -188,6 +189,37 @@ def test_logs_of_refusals(
         ),
         ("INFO", "Session ended by the provider", ann),
     ]
+
+
+@pytest.mark.parametrize("required_roles", [frozenset({"cook"})])
+def test_logs_of_people_without_a_required_role(
+    app: FastAPI,
+    browser: Browser,
+    provider: FakeProvider,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """
+    Ensure an operator sees that the role is missing, and for which agent.
+    """
+    caplog.set_level(logging.INFO)
+    reason = {"turnstile.reason": "no required role"}
+    browser.http.get("/auth/callback", params=browser.start())
+    _call(app, provider.access_token())
+    assert _events(caplog) == [
+        ("WARNING", "Sign-in failed", reason),
+        ("WARNING", "Token refused", reason),
+    ]
+
+    provider.profile["realm"] = {"roles": ["cook"]}
+    browser.sign_in()
+    ann = {"user.id": browser.http.get("/auth/session").json()["id"]}
+    token = browser.new_token("laptop")
+    provider.profile["realm"] = {"roles": []}
+    browser.http.get("/auth/callback", params=browser.start())
+    caplog.clear()
+    _call(app, token)
+    laptop = {**reason, **ann, "turnstile.agent.name": "laptop"}
+    assert _events(caplog) == [("WARNING", "Token refused", laptop)]
 
 
 def test_provider_out_of_order_is_logged_once(

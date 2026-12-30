@@ -112,11 +112,16 @@ class Sessions:
     def start(self, content: SignedIn) -> str:
         """
         Return the cookie of a new session.
+
+        Raise NoAccessError if the user may not use the application.
         """
         cookie = new_token("session")
         now = self._clock()
         with self._database.begin() as database:
             user = remember(database, content.claims, self._names, now)
+        # Only now, so that a lost role is stored and stops the agents too.
+        self._names.require_access(user)
+        with self._database.begin() as database:
             database.execute(
                 delete(BrowserSession).where(BrowserSession.expires_at <= now)
             )
@@ -260,6 +265,9 @@ class Sessions:
                 row.renewing_until = None
                 remember(database, content.claims, self._names, self._clock())
                 user = self._names.user(content.claims, row.account_id)
+                if not self._names.admits(user):
+                    database.delete(row)
+                    row = None
             elif row is not None:
                 database.delete(row)
         if row is not None and content is not None:
@@ -267,7 +275,8 @@ class Sessions:
                 raise _not_renewed()
             return replace(active, user=user, content=content)
         if content is not None:
-            # The user has signed out in the meantime.
+            # The user has signed out in the meantime, or may no longer use
+            # the application.
             self._provider.revoke(content.refresh_token)
         else:
             _log.info(
@@ -329,7 +338,7 @@ class Sessions:
 
     def _open(self, row: BrowserSession) -> ActiveSession | None:
         """
-        Return the content, or None if key or configuration have changed.
+        Return the content, or None if a new key or setting ends the session.
         """
         try:
             content = SignedIn(**json.loads(self._cipher.decrypt(row.content)))
@@ -340,6 +349,8 @@ class Sessions:
             )
             return None
         except UnauthorizedError:
+            return None
+        if not self._names.admits(user):
             return None
         return ActiveSession(
             user=user, content=content, expires_at=row.expires_at

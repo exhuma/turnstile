@@ -28,6 +28,7 @@ from turnstile.errors import (
     CrossSiteError,
     ForbiddenError,
     InvalidError,
+    NoAccessError,
     NotFoundError,
     TurnstileError,
     UnauthorizedError,
@@ -228,14 +229,33 @@ class SignIn:
     def agent(self, token: str) -> Caller:
         """
         Return whom a token acts for: an agent token, or one of the provider.
+
+        Raise NoAccessError if its owner may not use the application.
         """
         if self._online is None:
             return _FIXED_USERS_AGENT
+        provider, known = self._online.provider, {}
+        try:
+            if token.startswith(f"{PREFIX}_"):
+                with self._settings.database() as database:
+                    caller = self._tokens(database).authenticate(token)
+            else:
+                caller = self._by_provider(provider, token)
+            known = caller.log_attributes
+            provider.settings.claims.require_access(caller.user)
+        except NoAccessError:
+            _log.warning(
+                "Token refused",
+                extra={"turnstile.reason": "no required role", **known},
+            )
+            raise
+        return caller
+
+    def _by_provider(self, provider: Provider, token: str) -> Caller:
+        """
+        Return whom an access token of the provider acts for.
+        """
         settings = self._settings
-        if token.startswith(f"{PREFIX}_"):
-            with settings.database() as database:
-                return self._tokens(database).authenticate(token)
-        provider = self._online.provider
         claims = provider.bearer_claims(token)
         with settings.database.begin() as database:
             user = recognise(
@@ -362,6 +382,12 @@ class SignIn:
             reason = str(error.__cause__ or error) or "the code was refused"
             _log.warning("Sign-in failed", extra={"turnstile.reason": reason})
             response = self._failure(error, 400)
+        except NoAccessError as error:
+            _log.warning(
+                "Sign-in failed",
+                extra={"turnstile.reason": "no required role"},
+            )
+            response = self._failure(error, 403)
         except UnavailableError as error:
             response = self._failure(error, 503)
         else:

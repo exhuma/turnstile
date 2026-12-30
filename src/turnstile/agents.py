@@ -81,6 +81,9 @@ def remember(
 
     Whoever is new gets an id. An older token never brings back roles that a
     newer one no longer has.
+
+    Raise NoAccessError if somebody new may not use the application. Whoever
+    is known is returned even then: what is new about them has to be stored.
     """
     account = _find(session, claims, names)
     user = names.user(claims, account.id if account else str(uuid.uuid4()))
@@ -91,6 +94,7 @@ def remember(
         "issued_at": issued_at(claims),
     }
     if account is None:
+        names.require_access(user)
         try:
             with session.begin_nested():
                 session.add(

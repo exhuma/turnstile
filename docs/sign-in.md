@@ -57,6 +57,7 @@ sign_in = SignIn(
             claims=ClaimNames(
                 roles=("realm_access.roles",),
                 admin_roles=frozenset({"pantry-admin"}),
+                required_roles=frozenset({"pantry-user"}),
             ),
             tls=trust([Path("/etc/pantry/own-authority.pem")]),
         ),
@@ -101,7 +102,7 @@ The router contains these routes, below the prefix you choose:
 | --- | --- |
 | `GET /session` | Who is signed in: `signed_in`, `fixed_user`, `id`, `name`, `is_admin`, `expires_at` |
 | `GET /login?return_to=/path` | Open it as a page to sign in |
-| `GET /callback`, `GET /landing.js` | The way back from the provider |
+| `GET /callback`, `GET /landing.js` | The way back from the provider; a 403 is a page for people without access |
 | `POST /logout` | Sign out; then open `sign_out_url`, if there is one |
 | `GET /tokens` | The user's agent tokens; `?everyone=true` for admins |
 | `POST /tokens` | Create a token: `{"name": "laptop"}`; only this answer contains it |
@@ -144,7 +145,34 @@ claims has dots, and a dot within a name gets a backslash:
 `https://example\.org/roles`. Several ways are possible, and all roles found
 count. The claim in `user_id` must never change for a user.
 
-Users are recognised by that claim together with the address in `issuer`. If
+### Who gets in
+
+> **Warning:** Without `required_roles`, **everybody with an account at the
+> identity provider gets in**. If strangers can register there themselves, or
+> sign in with an account of another service, they get in as well. The
+> application should offer the roles as a setting and repeat this warning.
+
+With `ClaimNames(required_roles=…)`, people need at least one of these roles.
+`admin_roles` are enough, too. Everybody else sees after the sign-in that they
+have no access, and gets no account in the application.
+
+- **Give the role to people or groups, never to everybody.** In Keycloak, a role
+  among the *default roles* of the realm also goes to those who register
+  themselves.
+- **Agents need it as well:** an agent token works as long as its owner has the
+  role, and an access token of the provider has to contain it.
+- **It counts at once for all who are signed in** when the application starts
+  with the setting. Give the role to yourself first.
+- **Who loses the role** is signed out with the next renewal of the access
+  token. An agent token then stops as well, but only when the application
+  hears of it: with a renewal or a sign-in. If the owner has no open session,
+  delete the token (see [below](#agents)).
+
+Whoever has got the role has to sign in again.
+
+### Users and their accounts
+
+Users are recognised by the claim in `user_id` together with the address in `issuer`. If
 the provider moves to another address, everybody is a new user. To prevent
 that, change the column `issuer` in the table `turnstile_account` at the same
 time.
@@ -224,7 +252,8 @@ agent token. So the application uses the roles from the last time it got a
 token of the provider for the owner. When that was more than 30 days ago
 (`absence`), the agent token rests until the owner signs in again.
 
-**When somebody leaves:** lock the account at the provider. An admin then
+**When somebody leaves:** lock the account at the provider, or take away the
+[required role](#who-gets-in). An admin then
 deletes the agent tokens of that person, which would otherwise work until they
 rest.
 
